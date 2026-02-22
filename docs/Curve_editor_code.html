@@ -1,0 +1,617 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Edytor krzywej v2</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: #111; color: #eee;
+    font-family: monospace;
+    display: flex; justify-content: center;
+    padding: 12px;
+  }
+  #app {
+    width: 100%; max-width: 480px;
+    display: flex; flex-direction: column; gap: 10px;
+  }
+
+  /* Canvas */
+  #chart-area { background: #1a1a1a; border: 1px solid #333; }
+  canvas { display: block; width: 100%; touch-action: none; }
+
+  /* Carriage track */
+  #carriage-track {
+    position: relative; background: #1a1a1a;
+    border: 1px solid #333; height: 48px; overflow: hidden;
+  }
+  #track-hint {
+    position: absolute; top: 50%; left: 50%;
+    transform: translate(-50%,-50%);
+    font-size: 11px; color: #2a2a2a; pointer-events: none;
+  }
+  #carriage {
+    position: absolute; top: 6px;
+    width: 76px; height: 36px;
+    background: #1e1e10; border: 1px solid #f80;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 13px; color: #f80;
+    cursor: grab; user-select: none; touch-action: none;
+  }
+  #carriage.dragging { cursor: grabbing; }
+
+  /* Info + buttons */
+  #controls { display: flex; gap: 10px; }
+  #info-box {
+    flex: 1; background: #1a1a1a; border: 1px solid #333;
+    padding: 10px 14px;
+    display: flex; flex-direction: column; gap: 2px;
+  }
+  #btn-view {
+    margin-top: 6px;
+    padding: 7px 0;
+    background: #111; border: 1px solid #333;
+    color: #555; font-family: monospace; font-size: 12px;
+    cursor: pointer; touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    width: 100%;
+  }
+  #btn-view.active { border-color: #f80; color: #f80; }
+  #info-mode { font-size: 10px; color: #444; margin-bottom: 2px; }
+  #info-mode.snapped { color: #6af; }
+  #info-time { font-size: 20px; color: #ccc; }
+  #info-value { font-size: 30px; color: #6af; font-weight: bold; line-height: 1.1; }
+  #info-pts { font-size: 10px; color: #333; margin-top: 4px; }
+
+  #btn-col { display: flex; flex-direction: column; gap: 10px; }
+  .btn-ud {
+    width: 68px; flex: 1;
+    background: #1a1a1a; border: 1px solid #444;
+    color: #ccc; font-size: 22px;
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 1px;
+    cursor: pointer; touch-action: manipulation;
+    user-select: none; -webkit-tap-highlight-color: transparent;
+  }
+  .btn-ud span.hint { font-size: 9px; color: #333; line-height: 1; }
+  .btn-ud:active { background: #222; border-color: #6af; }
+  .btn-ud:active span.hint { color: #555; }
+
+  #btn-del-col {
+    display: flex; flex-direction: column;
+  }
+  #btn-del {
+    color: #555;
+  }
+  #btn-del.active-del { border-color: #f44; color: #f44; }
+
+  /* RDP epsilon row */
+  #eps-row { display: flex; gap: 8px; align-items: center; }
+  #eps-row label { font-size: 11px; color: #444; white-space: nowrap; }
+  .btn-eps {
+    flex: 1; padding: 8px 0;
+    background: #1a1a1a; border: 1px solid #2a2a2a;
+    color: #555; font-family: monospace; font-size: 12px;
+    cursor: pointer; touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .btn-eps.active { border-color: #a60; color: #a60; }
+</style>
+</head>
+<body>
+<div id="app">
+
+  <div id="chart-area">
+    <canvas id="curve-canvas"></canvas>
+  </div>
+
+  <div id="carriage-track">
+    <span id="track-hint">← przeciągnij karetkę →</span>
+    <div id="carriage"><span id="car-label">12:00</span></div>
+  </div>
+
+  <div id="controls">
+    <div id="btn-del-col">
+      <div class="btn-ud" id="btn-del">✕<span class="hint">usuń</span></div>
+    </div>
+    <div id="info-box">
+      <div id="info-mode">○ interpolacja</div>
+      <div id="info-time">--:--</div>
+      <div id="info-value">--%</div>
+      <div id="info-pts">aktywnych punktów: 0</div>
+      <button id="btn-view" onclick="toggleView()">⊡ okno aktywne</button>
+    </div>
+    <div id="btn-col">
+      <div class="btn-ud" id="btn-up">▲<span class="hint">2% / 20%</span></div>
+      <div class="btn-ud" id="btn-down">▼<span class="hint">2% / 20%</span></div>
+    </div>
+  </div>
+
+  <div id="eps-row">
+
+</div>
+
+<script>
+// ─── MODEL ────────────────────────────────────────────────────────────────────
+// Przykładowe punkty startowe: 6:00→10%, 12:00→90%, 14:00→80%, 18:00→10%
+// t=0 i t=1440 to punkty krańcowe (zawsze obecne, niezamazywalne)
+let points = [
+  {t:    0, v:  0},
+  {t:  360, v:  0},   // 06:00 — start okna
+  {t:  420, v: 10},
+  {t:  720, v: 90},
+  {t:  840, v: 80},
+  {t: 1080, v: 10},
+  {t: 1140, v:  0},   // 19:00 — koniec okna
+  {t: 1440, v:  0},
+];
+
+let carriageMinutes = 720;
+const STEP_NORMAL   = 2;
+const STEP_LONG     = 20;
+const LONG_PRESS_MS = 2000;
+let epsilonRDP      = 3;
+const SNAP_TOL      = 8;
+const RDP_WIN       = 90;
+
+// Widok: 'full' = cała doba, 'active' = okno aktywne
+let viewMode  = 'full';
+let viewStart = 0;
+let viewEnd   = 1440;
+
+// ─── MONOTONE CUBIC SPLINE (Fritsch-Carlson) ─────────────────────────────────
+let spline = null;
+
+function computeSpline(pts) {
+  // Scal punkty bliżej niż 2 minuty
+  const unique = [];
+  for (let i = 0; i < pts.length; i++) {
+    if (unique.length === 0 || pts[i].t - unique[unique.length-1].t >= 2) {
+      unique.push({...pts[i]});
+    }
+  }
+  const n = unique.length;
+  if (n < 2) return null;
+  pts = unique;
+
+  // Nachylenia segmentów
+  const d = new Array(n - 1);
+  for (let i = 0; i < n - 1; i++) {
+    const dt = pts[i+1].t - pts[i].t;
+    d[i] = dt < 1e-9 ? 0 : (pts[i+1].v - pts[i].v) / dt;
+  }
+
+  // Rozszerz d o wirtualnych punktów na obu krańcach (lustrzane odbicie)
+  // d_ext: indeks 0..n-2 → d[0..n-2], rozszerzamy o 2 z każdej strony
+  const dExt = new Array(n + 3);
+  dExt[0] = 2*d[0]   - d[1];          // wirtualny -2
+  dExt[1] = 2*d[0]   - d[0];          // wirtualny -1 (= d[0])
+  for (let i = 0; i < n - 1; i++) dExt[i + 2] = d[i];
+  dExt[n + 1] = 2*d[n-2] - d[n-3 < 0 ? 0 : n-3]; // wirtualny n
+  dExt[n + 2] = 2*d[n-2] - d[n-2];                 // wirtualny n+1
+
+  // Tangenty Akima: m[i] odpowiada węzłowi pts[i]
+  const m = new Array(n);
+  for (let i = 0; i < n; i++) {
+    // Cztery sąsiednie nachylenia (w przestrzeni dExt indeks i+2 = węzeł i)
+    const e = i + 2; // offset w dExt
+    const w1 = Math.abs(dExt[e+1] - dExt[e]);
+    const w2 = Math.abs(dExt[e-1] - dExt[e-2]);
+    const wSum = w1 + w2;
+
+    if (wSum < 1e-10) {
+      // Obie wagi zerowe — zwykła średnia
+      m[i] = (dExt[e-1] + dExt[e]) / 2;
+    } else {
+      m[i] = (w1 * dExt[e-1] + w2 * dExt[e]) / wSum;
+    }
+
+    if (!isFinite(m[i])) m[i] = 0;
+  }
+
+  return { pts: pts.map(p => ({...p})), m };
+}
+
+function evalSpline(spl, t) {
+  if (!spl) return 0;
+  const { pts, m } = spl;
+  const n = pts.length;
+  if (t <= pts[0].t)   return pts[0].v;
+  if (t >= pts[n-1].t) return pts[n-1].v;
+
+  // Binary search
+  let lo = 0, hi = n-1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    pts[mid].t <= t ? lo = mid : hi = mid;
+  }
+
+  const h = pts[hi].t - pts[lo].t;
+  if (h < 1e-9) return pts[lo].v;   // guard: segment zerowy
+
+  const x  = (t - pts[lo].t) / h;
+  const x2 = x * x, x3 = x2 * x;
+
+  const v = (2*x3 - 3*x2 + 1) * pts[lo].v
+          + (x3  - 2*x2 + x)  * h * m[lo]
+          + (-2*x3 + 3*x2)    * pts[hi].v
+          + (x3  - x2)        * h * m[hi];
+
+  // Ostateczny guard — jeśli cokolwiek jest NaN, wróć do liniowej
+  if (!isFinite(v)) {
+    return pts[lo].v + (pts[hi].v - pts[lo].v) * x;
+  }
+  return v;
+}
+
+function evalSpline(spl, t) {
+  if (!spl) return 0;
+  const { pts, m } = spl;
+  const n = pts.length;
+  if (t <= pts[0].t)   return pts[0].v;
+  if (t >= pts[n-1].t) return pts[n-1].v;
+
+  // Binary search
+  let lo = 0, hi = n-1;
+  while (hi - lo > 1) { const mid = (lo+hi)>>1; pts[mid].t <= t ? lo=mid : hi=mid; }
+
+  const h  = pts[hi].t - pts[lo].t;
+  const x  = (t - pts[lo].t) / h;
+  const x2 = x*x, x3 = x2*x;
+
+  // Hermite basis
+  return (2*x3 - 3*x2 + 1) * pts[lo].v
+       + (x3   - 2*x2 + x) * h * m[lo]
+       + (-2*x3 + 3*x2)    * pts[hi].v
+       + (x3   - x2)       * h * m[hi];
+}
+
+function getPWM(t) {
+  return Math.max(0, Math.min(100, evalSpline(spline, t)));
+}
+
+function rebuildSpline() {
+  spline = computeSpline(points);
+}
+
+function getActiveWindow() {
+  // Znajdź pierwsze i ostatnie punkty v=0 WEWNĄTRZ krańców (t>0 i t<1440)
+  const inner = points.filter(p => p.t > 0 && p.t < 1440);
+  const zeros = inner.filter(p => p.v === 0);
+  if (zeros.length < 2) return null;
+  return { start: zeros[0].t, end: zeros[zeros.length - 1].t };
+}
+
+function setViewMode(mode) {
+  if (mode === 'active') {
+    const win = getActiveWindow();
+    if (!win) return false;  // brak punktów 0% — nie przełączaj
+    viewStart = win.start;
+    viewEnd   = win.end;
+    viewMode  = 'active';
+  } else {
+    viewStart = 0;
+    viewEnd   = 1440;
+    viewMode  = 'full';
+  }
+  return true;
+}
+
+function toggleView() {
+  const btn = document.getElementById('btn-view');
+  if (viewMode === 'full') {
+    const ok = setViewMode('active');
+    if (ok) {
+      btn.textContent = '⊞ cała doba';
+      btn.classList.add('active');
+    }
+  } else {
+    setViewMode('full');
+    btn.textContent = '⊡ okno aktywne';
+    btn.classList.remove('active');
+  }
+  updateAll();
+}
+
+// ─── LOKALNY CLEANUP ──────────────────────────────────────────────────────────
+// Iteracyjnie usuwa punkty w oknie RDP_WIN od centerT,
+// jeśli usunięcie punktu nie zmienia krzywej o więcej niż epsilonRDP.
+// Punkt protectedT jest zawsze chroniony (właśnie edytowany).
+function localCleanup(centerT, protectedT) {
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (let i = 1; i < points.length - 1; i++) {
+      const p = points[i];
+      if (Math.abs(p.t - centerT) > RDP_WIN) continue;  // poza oknem
+      if (p.t === 0 || p.t === 1440) continue;           // punkty krańcowe
+      if (protectedT !== undefined &&
+          Math.abs(p.t - protectedT) <= SNAP_TOL) continue; // chroniony
+
+      // Symuluj krzywą bez tego punktu
+      const without  = [...points.slice(0, i), ...points.slice(i + 1)];
+      const testSpl  = computeSpline(without);
+      const vWithout = evalSpline(testSpl, p.t);
+
+      if (Math.abs(vWithout - p.v) <= epsilonRDP) {
+        // Punkt zbędny — usuń
+        points.splice(i, 1);
+        rebuildSpline();
+        changed = true;
+        break; // zacznij pętlę od nowa po zmianie tablicy
+      }
+    }
+  }
+}
+
+// ─── EDYCJA ────────────────────────────────────────────────────────────────
+function findNearbyIdx(t) {
+  // Nie snapuj do punktów krańcowych
+  for (let i = 1; i < points.length - 1; i++) {
+    if (Math.abs(points[i].t - t) <= SNAP_TOL) return i;
+  }
+  return null;
+}
+
+function changeValue(delta) {
+  const t         = Math.round(carriageMinutes);
+  const nearbyIdx = findNearbyIdx(t);
+
+  if (nearbyIdx !== null) {
+    // Edytuj istniejący punkt
+    const p = points[nearbyIdx];
+    p.v = Math.max(0, Math.min(100, p.v + delta));
+    rebuildSpline();
+    localCleanup(t, p.t); // wyczyść okolice, chroń edytowany punkt
+  } else {
+    // Utwórz nowy punkt tylko jeśli t nie jest już zajęte
+    const newT = Math.round(carriageMinutes);
+    if (points.some(p => p.t === newT)) {
+      // Przesuń o 1 minutę by uniknąć duplikatu
+      return;
+    }
+    const newV = Math.max(0, Math.min(100, getPWM(newT) + delta));
+    points.push({ t: newT, v: newV });
+    points.sort((a, b) => a.t - b.t);
+    rebuildSpline();
+    localCleanup(newT, newT);
+  }
+
+  rebuildSpline(); // przebuduj po ewentualnym cleanup
+  updateAll();
+}
+
+// ─── CANVAS ──────────────────────────────────────────────────────────────────
+const canvas = document.getElementById('curve-canvas');
+const ctx    = canvas.getContext('2d');
+const PAD    = { l: 34, r: 8, t: 14, b: 24 };
+
+function resizeCanvas() {
+  canvas.width  = canvas.parentElement.clientWidth;
+  canvas.height = Math.round(canvas.width * 0.46);
+  drawCurve();
+}
+
+const cX = t => PAD.l + ((t - viewStart) / (viewEnd - viewStart)) * (canvas.width  - PAD.l - PAD.r);
+const cY = v => PAD.t + (1 - v/100) * (canvas.height - PAD.t - PAD.b);
+
+function drawCurve() {
+  const W = canvas.width, H = canvas.height;
+  ctx.clearRect(0, 0, W, H);
+
+  // Siatka pozioma
+  ctx.lineWidth = 1;
+  [0, 25, 50, 75, 100].forEach(v => {
+    ctx.strokeStyle = '#222';
+    ctx.beginPath(); ctx.moveTo(PAD.l, cY(v)); ctx.lineTo(W - PAD.r, cY(v)); ctx.stroke();
+    ctx.fillStyle = '#383838'; ctx.font = '10px monospace';
+    ctx.fillText(v + '%', 2, cY(v) + 4);
+  });
+
+  // Siatka pionowa — dynamiczne podziałki zależne od zakresu widoku
+  const span = viewEnd - viewStart;
+  const gridStep = span <= 240 ? 30 : span <= 480 ? 60 : 240;
+  const firstGrid = Math.ceil(viewStart / gridStep) * gridStep;
+  for (let t = firstGrid; t <= viewEnd; t += gridStep) {
+    ctx.strokeStyle = '#1e1e1e';
+    ctx.beginPath(); ctx.moveTo(cX(t), PAD.t); ctx.lineTo(cX(t), H - PAD.b); ctx.stroke();
+    ctx.fillStyle = '#383838'; ctx.font = '10px monospace';
+    ctx.fillText(toHHMM(t), cX(t) - 13, H - 6);
+  }
+
+  // Wypełnienie pod krzywą
+  ctx.beginPath();
+  ctx.moveTo(cX(viewStart), cY(getPWM(viewStart)));
+  for (let t = viewStart + 2; t <= viewEnd; t += 2) ctx.lineTo(cX(t), cY(getPWM(t)));
+  ctx.lineTo(cX(viewEnd), H - PAD.b);
+  ctx.lineTo(cX(viewStart), H - PAD.b);
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(100,170,255,0.07)';
+  ctx.fill();
+
+  // Krzywa
+  ctx.beginPath();
+  ctx.moveTo(cX(viewStart), cY(getPWM(viewStart)));
+  for (let t = viewStart + 2; t <= viewEnd; t += 2) ctx.lineTo(cX(t), cY(getPWM(t)));
+  ctx.strokeStyle = '#6af'; ctx.lineWidth = 1.5; ctx.stroke();
+
+  // Aktywne punkty kontrolne (tylko w zakresie widoku)
+  const nearbyIdx = findNearbyIdx(Math.round(carriageMinutes));
+  points.forEach((p, i) => {
+    if (p.t < viewStart || p.t > viewEnd) return;
+    const isEdge      = p.t === 0 || p.t === 1440;
+    const isHighlight = i === nearbyIdx;
+    const r = isHighlight ? 7 : (isEdge ? 3 : 5);
+    ctx.beginPath();
+    ctx.arc(cX(p.t), cY(p.v), r, 0, Math.PI * 2);
+    ctx.fillStyle   = isHighlight ? '#fff' : (isEdge ? '#2a2a2a' : '#6af');
+    ctx.strokeStyle = '#111'; ctx.lineWidth = 1.5;
+    ctx.fill(); ctx.stroke();
+  });
+
+  // Linia karetki
+  const kx = cX(carriageMinutes);
+  ctx.setLineDash([3, 3]);
+  ctx.beginPath(); ctx.moveTo(kx, PAD.t); ctx.lineTo(kx, H - PAD.b);
+  ctx.strokeStyle = '#f80'; ctx.lineWidth = 1; ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Punkt przecięcia karetki z krzywą
+  ctx.beginPath();
+  ctx.arc(kx, cY(getPWM(carriageMinutes)), 4, 0, Math.PI * 2);
+  ctx.fillStyle = '#f80'; ctx.fill();
+}
+
+// ─── KARETKA ─────────────────────────────────────────────────────────────────
+const track    = document.getElementById('carriage-track');
+const carriage = document.getElementById('carriage');
+let dragState  = null;
+
+function positionCarriage() {
+  const tw   = track.clientWidth;
+  const cw   = carriage.offsetWidth;
+  const frac = (carriageMinutes - viewStart) / (viewEnd - viewStart);
+  const left = Math.max(0, Math.min(tw - cw, frac * tw - cw / 2));
+  carriage.style.left = left + 'px';
+  document.getElementById('car-label').textContent = toHHMM(carriageMinutes);
+}
+
+function dragStart(cx) {
+  dragState = { startX: cx, startMins: carriageMinutes };
+  carriage.classList.add('dragging');
+}
+function dragMove(cx) {
+  if (!dragState) return;
+  const dx = cx - dragState.startX;
+  const dMins = (dx / track.clientWidth) * (viewEnd - viewStart);
+  carriageMinutes = Math.max(viewStart, Math.min(viewEnd,
+    dragState.startMins + dMins));
+  updateAll();
+}
+function dragEnd() {
+  dragState = null;
+  carriage.classList.remove('dragging');
+}
+
+carriage.addEventListener('mousedown',  e => { e.preventDefault(); dragStart(e.clientX); });
+document.addEventListener('mousemove',  e => dragMove(e.clientX));
+document.addEventListener('mouseup',    ()  => dragEnd());
+carriage.addEventListener('touchstart', e => { e.preventDefault(); dragStart(e.touches[0].clientX); }, { passive: false });
+document.addEventListener('touchmove',  e => { if (dragState) { e.preventDefault(); dragMove(e.touches[0].clientX); } }, { passive: false });
+document.addEventListener('touchend',   ()  => dragEnd());
+
+// ─── INFO BOX ────────────────────────────────────────────────────────────────
+function updateInfo() {
+  const nearbyIdx = findNearbyIdx(Math.round(carriageMinutes));
+  const snapped   = nearbyIdx !== null;
+  const modeEl    = document.getElementById('info-mode');
+
+  modeEl.textContent = snapped
+    ? '● aktywny punkt #' + nearbyIdx
+    : '○ interpolacja (▲▼ tworzy punkt)';
+  modeEl.className = snapped ? 'snapped' : '';
+
+  document.getElementById('info-time').textContent  = toHHMM(carriageMinutes);
+  document.getElementById('info-value').textContent = Math.round(getPWM(carriageMinutes)) + '%';
+  document.getElementById('info-pts').textContent   =
+    'aktywnych punktów: ' + (points.length - 2) + '  |  RDP ε=' + epsilonRDP + '%';
+}
+
+// ─── PRZYCISK KASOWANIA ───────────────────────────────────────────────────────
+function updateDelButton() {
+  const btn       = document.getElementById('btn-del');
+  const nearbyIdx = findNearbyIdx(Math.round(carriageMinutes));
+  const canDel    = nearbyIdx !== null
+                    && points[nearbyIdx].t !== 0
+                    && points[nearbyIdx].t !== 1440
+                    && points.length > 2;
+  btn.classList.toggle('active-del', canDel);
+  btn.style.opacity = canDel ? '1' : '0.25';
+}
+
+document.getElementById('btn-del').addEventListener('click', () => {
+  const nearbyIdx = findNearbyIdx(Math.round(carriageMinutes));
+  if (nearbyIdx === null) return;
+  const p = points[nearbyIdx];
+  if (p.t === 0 || p.t === 1440) return;
+  if (points.length <= 2) return;
+  points.splice(nearbyIdx, 1);
+  rebuildSpline();
+  updateAll();
+});
+
+// ─── PRZYCISKI ────────────────────────────────────────────────────────────────
+// ─── LONG PRESS ──────────────────────────────────────────────────────────────
+function setupLongPress(el, direction) {
+  let timer    = null;
+  let pressedAt = 0;
+
+  function onStart(e) {
+    e.preventDefault();
+    pressedAt = Date.now();
+    timer = setTimeout(() => {
+      timer = null; // oznacz że timer strzelił
+    }, LONG_PRESS_MS);
+  }
+
+  function onEnd(e) {
+    e.preventDefault();
+    const held = Date.now() - pressedAt;
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+      // Krótkie naciśnięcie
+      changeValue(direction * STEP_NORMAL);
+    } else {
+      // Długie naciśnięcie (timer już strzelił)
+      changeValue(direction * STEP_LONG);
+    }
+  }
+
+  function onCancel() {
+    if (timer) { clearTimeout(timer); timer = null; }
+  }
+
+  el.addEventListener('mousedown',  onStart);
+  el.addEventListener('mouseup',    onEnd);
+  el.addEventListener('mouseleave', onCancel);
+  el.addEventListener('touchstart', onStart,  { passive: false });
+  el.addEventListener('touchend',   onEnd,    { passive: false });
+  el.addEventListener('touchcancel',onCancel);
+}
+
+setupLongPress(document.getElementById('btn-up'),   +1);
+setupLongPress(document.getElementById('btn-down'), -1);
+
+// ─── EPSILON RDP ─────────────────────────────────────────────────────────────
+
+document.querySelectorAll('.btn-eps').forEach(btn => {
+  btn.addEventListener('click', () => {
+    epsilonRDP = parseInt(btn.dataset.eps);
+    document.querySelectorAll('.btn-eps').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+  });
+});
+
+// ─── HELPERS ─────────────────────────────────────────────────────────────────
+function toHHMM(m) {
+  return String(Math.floor(m / 60)).padStart(2, '0') + ':' +
+         String(Math.floor(m % 60)).padStart(2, '0');
+}
+
+// ─── INIT ─────────────────────────────────────────────────────────────────────
+function updateAll() {
+  positionCarriage();
+  drawCurve();
+  updateInfo();
+  updateDelButton();
+}
+
+window.addEventListener('resize', resizeCanvas);
+rebuildSpline();
+resizeCanvas();
+updateAll();
+</script>
+</body>
+</html>
